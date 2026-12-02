@@ -328,8 +328,8 @@ header {visibility: hidden;}
 </style>
 """, unsafe_allow_html=True)
 
-GITHUB_ENDPOINT = "https://models.github.ai/inference"
-MODEL = "openai/gpt-4o-mini"
+GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/"
+MODEL = "gemini-2.5-flash"
 
 
 REQUIRED_COLUMNS = [
@@ -378,8 +378,8 @@ def train_model(df):
     return model, df, metrics, features
 
 
-def ask_github_ai(question, data_summary, token):
-    client = OpenAI(base_url=GITHUB_ENDPOINT, api_key=token)
+def ask_ai(question, data_summary, api_key):
+    client = OpenAI(base_url=GEMINI_ENDPOINT, api_key=api_key)
     system_prompt = """You are EduLens AI, an expert student performance analyst.
 Always structure your response in exactly 3 parts:
 STEP 1 - ANALYZE: (what the data shows about this question)
@@ -478,25 +478,26 @@ with st.sidebar:
     st.caption("Upload any compatible CSV or click above to load the UCI sample dataset.")
     st.divider()
     st.markdown("**🤖 AI Assistant**")
-    st.caption("Securely configured for insight generation")
+    st.caption("Powered by Google Gemini (2.5 Flash)")
 
-    token_input = st.secrets.get("GITHUB_TOKEN", "")
+    token_input = st.secrets.get("GEMINI_API_KEY", "") or st.secrets.get("GITHUB_TOKEN", "")
+    if token_input and not token_input.startswith("AIza"):
+        token_input = ""
 
     if token_input:
-        st.caption("🤖 AI-powered insights available")
+        st.caption("✓ Gemini API key connected")
     else:
         token_input = st.text_input(
-            "Token",
+            "Gemini API Key",
             type="password",
-            placeholder="github_pat_xxx...",
+            placeholder="AIzaSy...",
             label_visibility="collapsed"
         )
         if token_input:
-            st.success("✓ Token connected")
+            st.success("✓ Gemini API key connected")
     st.divider()
     st.markdown("**🔧 Built with**")
-    st.markdown("🔷 Microsoft Azure · GitHub Models")
-    st.markdown("🤖 GPT-4o mini")
+    st.markdown("✨ Google Gemini (2.5 Flash)")
     st.markdown("🐍 Python · Pandas · scikit-learn")
     st.markdown("📊 Plotly · Streamlit")
 
@@ -527,9 +528,9 @@ hero_html = (
     '<div class="hero-title">🎓 EduLens AI</div>'
     '<div class="hero-sub">AI-powered student performance analytics and early intervention system</div>'
     '<div class="hero-badges">'
-    '<span class="badge">🔷 Microsoft Azure</span>'
-    '<span class="badge">🤖 GitHub Models</span>'
-    '<span class="badge">🧠 GPT-4o mini</span>'
+    '<span class="badge">✨ Google Gemini</span>'
+    '<span class="badge">🧠 Gemini 2.5 Flash</span>'
+    '<span class="badge">🌲 Random Forest ML</span>'
     f'<span class="badge">{accuracy_badge}</span>'
     '</div></div>'
 )
@@ -591,7 +592,7 @@ unsafe_allow_html=True)
 st.markdown("""
 <div class="query-container">
     <div class="query-title">🤖 Ask EduLens AI</div>
-    <div class="query-sub">Ask anything about your students — AI reasons step by step using Microsoft Azure GitHub Models</div>
+    <div class="query-sub">Ask anything about your students — AI reasons step by step using Google Gemini</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -619,7 +620,7 @@ for i, q in enumerate(suggested):
 
 if ask_btn and question:
     if not token_input:
-        st.warning("Please enter a GitHub Models token in the sidebar to enable AI reasoning.")
+        st.warning("Please enter your Gemini API key in the sidebar (or .streamlit/secrets.toml) to enable live AI reasoning.")
     else:
         top_feats = sorted(
             zip(features, model.feature_importances_),
@@ -646,7 +647,7 @@ if ask_btn and question:
         with st.spinner("🧠 EduLens AI is reasoning..."):
             used_fallback = False
             try:
-                response = ask_github_ai(question, data_summary, token_input)
+                response = ask_ai(question, data_summary, token_input)
             except Exception as e:
                 used_fallback = True
                 response = generate_local_fallback(question, df, model, features, metrics)
@@ -655,7 +656,7 @@ if ask_btn and question:
             steps = parse_reasoning(response)
             st.session_state.last_ai_response = response
             st.session_state.last_ai_steps = steps
-            st.markdown("**Reasoning trace** — *powered by Microsoft Azure GitHub Models*")
+            st.markdown("**Reasoning trace** — *powered by Google Gemini 2.5 Flash*")
             if steps["analyze"]:
                 st.markdown(f"""<div class="step-card step-analyze">
                     <div class="step-label">Step 1 — Analyze</div>
@@ -800,6 +801,6 @@ with col_b:
 st.divider()
 st.markdown("""
 <div style="text-align:center; padding: 1rem; color: #94a3b8; font-size: 0.8rem;">
-    EduLens AI &nbsp;·&nbsp; Microsoft Azure GitHub Models &nbsp;·&nbsp; GPT-4o mini
+    EduLens AI &nbsp;·&nbsp; Google Gemini 2.5 Flash &nbsp;·&nbsp; Scikit-Learn
 </div>
 """, unsafe_allow_html=True)
