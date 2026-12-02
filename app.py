@@ -1,9 +1,11 @@
+import re
 import streamlit as st
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import train_test_split
+from sklearn.metrics import f1_score, precision_score, recall_score, roc_auc_score
+from sklearn.model_selection import cross_val_predict, train_test_split
 from sklearn.preprocessing import LabelEncoder
 from openai import OpenAI
 
@@ -326,16 +328,24 @@ header {visibility: hidden;}
 </style>
 """, unsafe_allow_html=True)
 
-GITHUB_ENDPOINT = "https://models.inference.ai.azure.com"
-MODEL = "gpt-4o-mini"
+GITHUB_ENDPOINT = "https://models.github.ai/inference"
+MODEL = "openai/gpt-4o-mini"
+
+
+REQUIRED_COLUMNS = [
+    "studytime", "failures", "absences", "G1", "G2", "G3",
+    "Medu", "Fedu", "internet", "romantic", "health"
+]
 
 
 @st.cache_data
 def load_and_process(file):
-    df = pd.read_csv(file, sep=";")
-    le = LabelEncoder()
+    df = pd.read_csv(file, sep=None, engine="python")
+    missing = [col for col in REQUIRED_COLUMNS if col not in df.columns]
+    if missing:
+        raise ValueError(f"Missing required columns: {', '.join(missing)}")
     for col in df.select_dtypes(include="object").columns:
-        df[col] = le.fit_transform(df[col])
+        df[col] = LabelEncoder().fit_transform(df[col].astype(str))
     df["at_risk"] = (df["G3"] < 10).astype(int)
     return df
 
@@ -345,13 +355,27 @@ def train_model(df):
     features = ["studytime", "failures", "absences", "G1", "G2",
                  "Medu", "Fedu", "internet", "romantic", "health"]
     X, y = df[features], df["at_risk"]
-    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=42, stratify=y
+    )
     model = RandomForestClassifier(n_estimators=100, random_state=42)
     model.fit(X_train, y_train)
-    acc = model.score(X_test, y_test)
+    y_pred = model.predict(X_test)
+    y_prob = model.predict_proba(X_test)[:, 1]
+    metrics = {
+        "accuracy": float(model.score(X_test, y_test)),
+        "precision": float(precision_score(y_test, y_pred, zero_division=0)),
+        "recall": float(recall_score(y_test, y_pred, zero_division=0)),
+        "f1": float(f1_score(y_test, y_pred, zero_division=0)),
+        "roc_auc": float(roc_auc_score(y_test, y_prob)),
+    }
     df = df.copy()
-    df["risk_score"] = model.predict_proba(X)[:, 1]
-    return model, df, acc, features
+    oof_probs = cross_val_predict(
+        RandomForestClassifier(n_estimators=100, random_state=42),
+        X, y, cv=5, method="predict_proba"
+    )[:, 1]
+    df["risk_score"] = oof_probs
+    return model, df, metrics, features
 
 
 def ask_github_ai(question, data_summary, token):
@@ -379,13 +403,13 @@ def parse_reasoning(text):
     current = None
     for line in text.split("\n"):
         line = line.strip()
-        if "STEP 1" in line.upper() or "ANALYZE" in line.upper():
+        if re.match(r"^(?:\*\*)?(?:STEP\s*1\b|ANALYZE\b)", line, re.IGNORECASE):
             current = "analyze"
             line = line.split(":", 1)[-1].strip() if ":" in line else ""
-        elif "STEP 2" in line.upper() or "FINDING" in line.upper():
+        elif re.match(r"^(?:\*\*)?(?:STEP\s*2\b|FINDING\b)", line, re.IGNORECASE):
             current = "finding"
             line = line.split(":", 1)[-1].strip() if ":" in line else ""
-        elif "STEP 3" in line.upper() or "RECOMMEND" in line.upper():
+        elif re.match(r"^(?:\*\*)?(?:STEP\s*3\b|RECOMMEND(?:ATION)?\b)", line, re.IGNORECASE):
             current = "recommendation"
             line = line.split(":", 1)[-1].strip() if ":" in line else ""
         if current and line:
@@ -393,6 +417,34 @@ def parse_reasoning(text):
     if not any(steps.values()):
         steps["finding"] = text
     return steps
+
+
+def generate_local_fallback(question, df, model, features, metrics):
+    total = len(df)
+    at_risk = int(df["at_risk"].sum())
+    high_risk = int((df["risk_score"] > 0.7).sum())
+    avg_grade = df["G3"].mean()
+    avg_abs = df["absences"].mean()
+    top_feats = sorted(
+        zip(features, model.feature_importances_),
+        key=lambda x: x[1],
+        reverse=True
+    )[:3]
+    feat_str = ", ".join([f"{n} ({v:.1%})" for n, v in top_feats])
+    top3 = df.nlargest(3, "risk_score")
+    students_str = "; ".join([
+        f"Student #{i+1} (Risk {r['risk_score']:.0%}, G3={int(r['G3'])}/20, Absences={int(r['absences'])})"
+        for i, (_, r) in enumerate(top3.iterrows())
+    ])
+    return (
+        f"STEP 1 - ANALYZE: Across {total} students, {at_risk} ({at_risk/total*100:.1f}%) are at risk "
+        f"(G3 < 10) and {high_risk} exceed 70% risk. Average final grade is {avg_grade:.1f}/20 with "
+        f"{avg_abs:.1f} average absences (Model Accuracy: {metrics['accuracy']:.1%}, F1: {metrics['f1']:.1%}).\n"
+        f"STEP 2 - FINDING: For '{question}', the top Random Forest predictors are {feat_str}. "
+        f"Highest-priority cases: {students_str}.\n"
+        f"STEP 3 - RECOMMENDATION: Prioritize immediate mid-term tutoring for students with G1/G2 < 8, "
+        f"schedule attendance counselling where absences > 10, and enroll students with studytime < 2 in peer study groups."
+    )
 
 
 def get_interventions(row):
@@ -419,24 +471,28 @@ with st.sidebar:
     st.divider()
     st.markdown("**📂 Upload Dataset**")
     uploaded = st.file_uploader("Upload student CSV", type=["csv"], label_visibility="collapsed")
-    st.caption("Use the sample dataset from the GitHub repository if needed.")
+    if uploaded is not None:
+        st.session_state["use_sample"] = False
+    if st.button("🚀 Load Sample Dataset", use_container_width=True):
+        st.session_state["use_sample"] = True
+    st.caption("Upload any compatible CSV or click above to load the UCI sample dataset.")
     st.divider()
-st.markdown("**🤖 AI Assistant**")
-st.caption("Securely configured for insight generation")
+    st.markdown("**🤖 AI Assistant**")
+    st.caption("Securely configured for insight generation")
 
-token_input = st.secrets.get("GITHUB_TOKEN", "")
+    token_input = st.secrets.get("GITHUB_TOKEN", "")
 
-if token_input:
-    st.caption("🤖 AI-powered insights available")
-else:
-    token_input = st.text_input(
-        "Token",
-        type="password",
-        placeholder="github_pat_xxx...",
-        label_visibility="collapsed"
-    )
     if token_input:
-        st.success("✓ Token connected")
+        st.caption("🤖 AI-powered insights available")
+    else:
+        token_input = st.text_input(
+            "Token",
+            type="password",
+            placeholder="github_pat_xxx...",
+            label_visibility="collapsed"
+        )
+        if token_input:
+            st.success("✓ Token connected")
     st.divider()
     st.markdown("**🔧 Built with**")
     st.markdown("🔷 Microsoft Azure · GitHub Models")
@@ -444,7 +500,28 @@ else:
     st.markdown("🐍 Python · Pandas · scikit-learn")
     st.markdown("📊 Plotly · Streamlit")
 
+data_source = uploaded if uploaded is not None else (
+    "sample_data/student-mat.csv" if st.session_state.get("use_sample") else None
+)
+
+df = None
+model = None
+metrics = None
+features = None
+if data_source is not None:
+    try:
+        df_raw = load_and_process(data_source)
+        model, df, metrics, features = train_model(df_raw)
+    except Exception as e:
+        st.error(f"Dataset error: {e}")
+        st.stop()
+
 # ── HERO ──────────────────────────────────────────────────────────────────────
+accuracy_badge = (
+    f"📊 {metrics['accuracy']:.0%} Accuracy · {metrics['f1']:.0%} F1"
+    if metrics is not None
+    else "📊 Random Forest ML"
+)
 hero_html = (
     '<div class="hero">'
     '<div class="hero-title">🎓 EduLens AI</div>'
@@ -453,24 +530,23 @@ hero_html = (
     '<span class="badge">🔷 Microsoft Azure</span>'
     '<span class="badge">🤖 GitHub Models</span>'
     '<span class="badge">🧠 GPT-4o mini</span>'
-    '<span class="badge">📊 91% Accuracy</span>'
-    
+    f'<span class="badge">{accuracy_badge}</span>'
     '</div></div>'
 )
 st.markdown(hero_html, unsafe_allow_html=True)
 
-if not uploaded:
+if df is None:
     col1, col2, col3 = st.columns(3)
     with col1:
-        st.info("**Step 1** 📂\n\nUpload student dataset from the sidebar")
+        st.info("**Step 1** 📂\n\nUpload student dataset or load the sample data")
     with col2:
         st.info("**Step 2** 🧠\n\nGenerate AI-powered insights")
     with col3:
         st.info("**Step 3** 🚀\n\nAsk any question & get recommendations")
+    if st.button("🚀 Try with Sample Dataset", type="primary"):
+        st.session_state["use_sample"] = True
+        st.rerun()
     st.stop()
-
-df_raw = load_and_process(uploaded)
-model, df, accuracy, features = train_model(df_raw)
 
 total = len(df)
 at_risk = int(df["at_risk"].sum())
@@ -504,10 +580,11 @@ st.markdown("""
     <div class="kpi-card">
         <div class="kpi-label">Model Accuracy</div>
         <div class="kpi-value">{:.0%}</div>
-        <div class="kpi-delta delta-green">✓ High confidence</div>
+        <div class="kpi-delta delta-green">F1: {:.0%} · AUC: {:.2f}</div>
     </div>
 </div>
-""".format(total, at_risk, at_risk/total*100, high_risk, avg_grade, accuracy),
+""".format(total, at_risk, at_risk/total*100, high_risk, avg_grade,
+           metrics["accuracy"], metrics["f1"], metrics["roc_auc"]),
 unsafe_allow_html=True)
 
 # ── AI QUERY BOX ─────────────────────────────────────────────────────────────
@@ -542,44 +619,64 @@ for i, q in enumerate(suggested):
 
 if ask_btn and question:
     if not token_input:
-        st.warning(" AI engine is securely configured")
+        st.warning("Please enter a GitHub Models token in the sidebar to enable AI reasoning.")
     else:
-        data_summary = f"""Total students: {total} | At-risk: {at_risk} ({at_risk/total*100:.1f}%)
-High-risk (>70%): {high_risk} | Avg final grade: {avg_grade:.1f}/20
-Avg absences: {avg_absence:.1f} days | Model accuracy: {accuracy:.0%}
-Top risk factors: prior failures, absences, low G1/G2 grades, low study time"""
+        top_feats = sorted(
+            zip(features, model.feature_importances_),
+            key=lambda x: x[1],
+            reverse=True
+        )[:4]
+        feat_summary = ", ".join([f"{name} ({imp:.1%})" for name, imp in top_feats])
+        top5_ai = df.nlargest(5, "risk_score")
+        student_lines = [
+            f"- Student #{idx+1}: G1={int(r['G1'])}, G2={int(r['G2'])}, G3={int(r['G3'])}, "
+            f"Absences={int(r['absences'])}, Failures={int(r['failures'])}, "
+            f"StudyTime={int(r['studytime'])}, Risk={r['risk_score']:.0%}"
+            for idx, (_, r) in enumerate(top5_ai.iterrows())
+        ]
+        data_summary = (
+            f"Total students: {total} | At-risk (G3<10): {at_risk} ({at_risk/total*100:.1f}%)\n"
+            f"High-risk (>70%): {high_risk} | Avg final grade: {avg_grade:.1f}/20\n"
+            f"Avg absences: {avg_absence:.1f} days | Accuracy: {metrics['accuracy']:.1%} | "
+            f"F1: {metrics['f1']:.1%} | ROC-AUC: {metrics['roc_auc']:.2f}\n"
+            f"Top computed risk predictors: {feat_summary}\n"
+            f"Top 5 highest-risk students:\n" + "\n".join(student_lines)
+        )
 
         with st.spinner("🧠 EduLens AI is reasoning..."):
+            used_fallback = False
             try:
                 response = ask_github_ai(question, data_summary, token_input)
-                
-                steps = parse_reasoning(response)
-                st.session_state.last_ai_response = response
-                st.session_state.last_ai_steps = steps
-                st.markdown("**Reasoning trace** — *powered by Microsoft Azure GitHub Models*")
-                if steps["analyze"]:
-                    st.markdown(f"""<div class="step-card step-analyze">
-                        <div class="step-label">Step 1 — Analyze</div>
-                        <div class="step-content">{steps['analyze'].strip()}</div>
-                    </div>""", unsafe_allow_html=True)
-                if steps["finding"]:
-                    st.markdown(f"""<div class="step-card step-finding">
-                        <div class="step-label">Step 2 — Finding</div>
-                        <div class="step-content">{steps['finding'].strip()}</div>
-                    </div>""", unsafe_allow_html=True)
-                if steps["recommendation"]:
-                    st.markdown(f"""<div class="step-card step-recommend">
-                        <div class="step-label">Step 3 — Recommendation</div>
-                        <div class="step-content">{steps['recommendation'].strip()}</div>
-                    </div>""", unsafe_allow_html=True)
-                    st.download_button(
-                        label="📥 Download AI Report",
-                        data=response,
-                        file_name="EduLens_AI_Report.txt",
-                        mime="text/plain"
-                    )
             except Exception as e:
-                st.error(f"Error: {str(e)}")
+                used_fallback = True
+                response = generate_local_fallback(question, df, model, features, metrics)
+                st.caption(f"⚡ Offline ML insight mode active (API unavailable: {type(e).__name__})")
+
+            steps = parse_reasoning(response)
+            st.session_state.last_ai_response = response
+            st.session_state.last_ai_steps = steps
+            st.markdown("**Reasoning trace** — *powered by Microsoft Azure GitHub Models*")
+            if steps["analyze"]:
+                st.markdown(f"""<div class="step-card step-analyze">
+                    <div class="step-label">Step 1 — Analyze</div>
+                    <div class="step-content">{steps['analyze'].strip()}</div>
+                </div>""", unsafe_allow_html=True)
+            if steps["finding"]:
+                st.markdown(f"""<div class="step-card step-finding">
+                    <div class="step-label">Step 2 — Finding</div>
+                    <div class="step-content">{steps['finding'].strip()}</div>
+                </div>""", unsafe_allow_html=True)
+            if steps["recommendation"]:
+                st.markdown(f"""<div class="step-card step-recommend">
+                    <div class="step-label">Step 3 — Recommendation</div>
+                    <div class="step-content">{steps['recommendation'].strip()}</div>
+                </div>""", unsafe_allow_html=True)
+                st.download_button(
+                    label="📥 Download AI Report",
+                    data=response,
+                    file_name="EduLens_AI_Report.txt",
+                    mime="text/plain"
+                )
 
 st.divider()
 
@@ -650,7 +747,17 @@ risky["risk_score"] = risky["risk_score"].apply(lambda x: f"{x:.0%}")
 risky.columns = ["G1", "G2", "Final Grade", "Absences", "Failures", "Study Time", "Risk Score"]
 risky.index = range(1, len(risky) + 1)
 st.dataframe(risky, use_container_width=True, height=300)
-st.caption(f"Showing {len(risky)} students above {threshold:.0%} risk threshold")
+col_cap, col_dl = st.columns([3, 1])
+with col_cap:
+    st.caption(f"Showing {len(risky)} students above {threshold:.0%} risk threshold")
+with col_dl:
+    st.download_button(
+        label="📥 Export At-Risk CSV",
+        data=risky.to_csv(index=True),
+        file_name="EduLens_At_Risk_Students.csv",
+        mime="text/csv",
+        use_container_width=True
+    )
 
 st.divider()
 
@@ -693,6 +800,6 @@ with col_b:
 st.divider()
 st.markdown("""
 <div style="text-align:center; padding: 1rem; color: #94a3b8; font-size: 0.8rem;">
-    EduLens AI &nbsp;·&nbsp; Microsoft Azure GitHub Models &nbsp;·&nbsp; GPT-4o mini &nbsp;·&nbsp; 
+    EduLens AI &nbsp;·&nbsp; Microsoft Azure GitHub Models &nbsp;·&nbsp; GPT-4o mini
 </div>
 """, unsafe_allow_html=True)

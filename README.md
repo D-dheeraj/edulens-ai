@@ -87,6 +87,14 @@ This project uses the **UCI Student Performance Dataset** for demonstration and 
 * Educational Data Analytics
 * Early Intervention Planning
 
+## ✨ Recent Updates
+
+* **One-Click Sample Dataset:** Load `sample_data/student-mat.csv` directly from the sidebar or onboarding screen without manual downloading.
+* **Enhanced ML Evaluation:** Added out-of-fold risk scoring (`cross_val_predict`), Precision, Recall, F1-Score, and ROC-AUC metrics alongside Accuracy.
+* **CSV Auto-Detection & Validation:** Supports both comma and semicolon-delimited CSV files with required-column validation.
+* **Grounded AI Context & Fallback:** Enriched AI prompts with top feature importances and anonymized high-risk profiles, plus an offline ML-driven reasoning fallback.
+* **CSV Export & UI Fixes:** Added one-click export for the filtered At-Risk Student List and fixed sidebar layout alignment.
+
 ## 👨‍💻 Author
 
 **Dheeraj Kumar Singh**
