@@ -329,7 +329,7 @@ header {visibility: hidden;}
 """, unsafe_allow_html=True)
 
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/"
-MODEL = "gemini-2.5-flash"
+MODEL = "gemini-3.5-flash-lite"
 
 
 REQUIRED_COLUMNS = [
@@ -478,10 +478,10 @@ with st.sidebar:
     st.caption("Upload any compatible CSV or click above to load the UCI sample dataset.")
     st.divider()
     st.markdown("**🤖 AI Assistant**")
-    st.caption("Powered by Google Gemini (2.5 Flash)")
+    st.caption("Powered by Google Gemini (3.5 Flash Lite)")
 
     token_input = st.secrets.get("GEMINI_API_KEY", "") or st.secrets.get("GITHUB_TOKEN", "")
-    if token_input and not token_input.startswith("AIza"):
+    if token_input and token_input.startswith(("github_pat_", "ghp_")):
         token_input = ""
 
     if token_input:
@@ -490,14 +490,14 @@ with st.sidebar:
         token_input = st.text_input(
             "Gemini API Key",
             type="password",
-            placeholder="AIzaSy...",
+            placeholder="AIzaSy... or AQ....",
             label_visibility="collapsed"
         )
         if token_input:
             st.success("✓ Gemini API key connected")
     st.divider()
     st.markdown("**🔧 Built with**")
-    st.markdown("✨ Google Gemini (2.5 Flash)")
+    st.markdown("✨ Google Gemini (3.5 Flash Lite)")
     st.markdown("🐍 Python · Pandas · scikit-learn")
     st.markdown("📊 Plotly · Streamlit")
 
@@ -529,7 +529,7 @@ hero_html = (
     '<div class="hero-sub">AI-powered student performance analytics and early intervention system</div>'
     '<div class="hero-badges">'
     '<span class="badge">✨ Google Gemini</span>'
-    '<span class="badge">🧠 Gemini 2.5 Flash</span>'
+    '<span class="badge">🧠 Gemini 3.5 Flash Lite</span>'
     '<span class="badge">🌲 Random Forest ML</span>'
     f'<span class="badge">{accuracy_badge}</span>'
     '</div></div>'
@@ -656,7 +656,7 @@ if ask_btn and question:
             steps = parse_reasoning(response)
             st.session_state.last_ai_response = response
             st.session_state.last_ai_steps = steps
-            st.markdown("**Reasoning trace** — *powered by Google Gemini 2.5 Flash*")
+            st.markdown("**Reasoning trace** — *powered by Google Gemini 3.5 Flash Lite*")
             if steps["analyze"]:
                 st.markdown(f"""<div class="step-card step-analyze">
                     <div class="step-label">Step 1 — Analyze</div>
@@ -801,6 +801,6 @@ with col_b:
 st.divider()
 st.markdown("""
 <div style="text-align:center; padding: 1rem; color: #94a3b8; font-size: 0.8rem;">
-    EduLens AI &nbsp;·&nbsp; Google Gemini 2.5 Flash &nbsp;·&nbsp; Scikit-Learn
+    EduLens AI &nbsp;·&nbsp; Google Gemini 3.5 Flash Lite &nbsp;·&nbsp; Scikit-Learn
 </div>
 """, unsafe_allow_html=True)
